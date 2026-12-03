@@ -7,6 +7,7 @@ import {
   DEFAULT_SERVER_SETTINGS,
   type ScopedProjectRef,
   type T3ProjectFile,
+  type ThreadFolderId,
   type ThreadId,
 } from "@t3tools/contracts";
 import { type AnyRouter, useRouter } from "@tanstack/react-router";
@@ -18,6 +19,7 @@ import {
   type DraftThreadState,
   useComposerDraftStore,
 } from "../composerDraftStore";
+import { setDraftThreadFolder } from "../draftThreadFolders";
 import { newDraftId, newThreadId } from "../lib/utils";
 import { orderItemsByPreferredIds } from "../components/Sidebar.logic";
 import {
@@ -91,6 +93,18 @@ function pickExplicitWorkspaceOptions(options: NewThreadWorkspaceOptions | undef
   };
 }
 
+interface NewThreadOptions {
+  branch?: string | null;
+  worktreePath?: string | null;
+  envMode?: DraftThreadEnvMode;
+  startFromOrigin?: boolean;
+  replace?: boolean;
+  /** Composer text for the draft, set before it shows. A draft with user text keeps it. */
+  prompt?: string;
+  /** The folder the thread goes into once it is sent. */
+  folderId?: ThreadFolderId;
+}
+
 export function useNewThreadHandler() {
   return createNewThreadHandler(useRouter());
 }
@@ -103,17 +117,9 @@ export function createNewThreadHandler(router: AnyRouter) {
     return resolveThreadRouteTarget(currentRouteParams);
   };
 
-  return (
+  const openDraft = (
     projectRef: ScopedProjectRef,
-    options?: {
-      branch?: string | null;
-      worktreePath?: string | null;
-      envMode?: DraftThreadEnvMode;
-      startFromOrigin?: boolean;
-      replace?: boolean;
-      /** Composer text for the draft, set before it shows. A draft with user text keeps it. */
-      prompt?: string;
-    },
+    options?: NewThreadOptions,
   ): Promise<{ draftId: DraftId; threadId: ThreadId } | null> => {
     const projects = readProjects();
     const projectGroupingSettings = selectProjectGroupingSettings(getClientSettings());
@@ -430,6 +436,13 @@ export function createNewThreadHandler(router: AnyRouter) {
       });
       return { draftId, threadId };
     })();
+  };
+
+  return async (projectRef: ScopedProjectRef, options?: NewThreadOptions) => {
+    const opened = await openDraft(projectRef, options);
+    // An empty draft is reused, so one abandoned in a folder must not file the next thread there.
+    if (opened) setDraftThreadFolder(opened.threadId, options?.folderId ?? null);
+    return opened;
   };
 }
 

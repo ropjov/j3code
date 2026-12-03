@@ -6,6 +6,7 @@ import {
   type OrchestrationV2AppThread,
   ProjectId,
   ProviderInstanceId,
+  ThreadFolderId,
   ThreadId,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
@@ -535,6 +536,15 @@ it.effect.each([
             [projectId]: {
               providerInstances: { [instanceId]: { enabled: true } },
               defaultAutoPull: true,
+              threadFolders: [
+                {
+                  id: ThreadFolderId.make("ideas"),
+                  name: "Ideas",
+                  color: "amber",
+                  orderKey: "n",
+                  updatedAt: "2026-12-01T00:00:00.000Z",
+                },
+              ],
               ...(worktreeCleanup === undefined ? {} : { worktreeCleanup }),
             },
           },
@@ -549,7 +559,11 @@ it.effect.each([
         if (worktreeCleanup === undefined) {
           assert.isUndefined(entry);
         } else {
-          assert.deepStrictEqual(entry, { worktreeCleanup, providerInstances: {} });
+          assert.deepStrictEqual(entry, {
+            worktreeCleanup,
+            providerInstances: {},
+            threadFolders: [],
+          });
         }
 
         const liveProjectId = ProjectId.make("project:still-live");
@@ -572,7 +586,7 @@ it.effect.each([
           [liveProjectId]: { defaultAutoPull: true },
           ...(worktreeCleanup === undefined
             ? {}
-            : { [projectId]: { worktreeCleanup, providerInstances: {} } }),
+            : { [projectId]: { worktreeCleanup, providerInstances: {}, threadFolders: [] } }),
         });
       }).pipe(Effect.provide(layerServices));
     }).pipe(Effect.provide(layerDatabase)),
