@@ -4,6 +4,7 @@ import {
   OrchestrationV2GetShellSnapshotError,
   ProjectId,
   ThreadId,
+  ThreadTag,
   type OrchestrationV2OlderSettledThreadsPage,
   type OrchestrationV2SearchThreadsResult,
   type OrchestrationV2ShellSnapshot,
@@ -435,7 +436,8 @@ describe("createOlderSettledThreadAtoms", () => {
   it.effect("reads pages in order until a short one, and retries a failed page", () =>
     Effect.gen(function* () {
       const { replies, requests, atoms, registry, setShell, until } = yield* makeAtoms();
-      const scope = { environmentId, projectIds: null };
+      const tag = ThreadTag.make("folder:x");
+      const scope = { environmentId, projectIds: null, tag };
       const snapshot = shellSnapshot({ sequence: 3, asOfSequence: 3, count: 30 });
 
       // A cached shell holds no other environment back: nothing can load yet.
@@ -470,9 +472,10 @@ describe("createOlderSettledThreadAtoms", () => {
       expect(done.status).toBe("ready");
       // The second page continues from the first page's last row.
       expect(requests).toEqual([
-        { before: { settledAt: before }, limit: 25 },
+        { before: { settledAt: before }, tag, limit: 25 },
         {
           before: { settledAt: DateTime.formatIso(full[24]!.settledAt!), threadId: full[24]!.id },
+          tag,
           limit: 25,
         },
       ]);

@@ -10,6 +10,7 @@ import {
   type OrchestrationV2ThreadShell,
   type ProjectId,
   type ThreadId,
+  type ThreadTag,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -38,6 +39,8 @@ export interface OlderSettled {
 export interface OlderSettledScope {
   readonly environmentId: EnvironmentId;
   readonly projectIds: ReadonlyArray<ProjectId> | null;
+  /** Pages hold only threads with this tag. Counts stay per project. */
+  readonly tag?: ThreadTag | undefined;
 }
 
 /**
@@ -74,6 +77,7 @@ export function sortOlderSettledScopes(
     .map((scope) => ({
       environmentId: scope.environmentId,
       projectIds: scope.projectIds === null ? null : [...scope.projectIds].sort(),
+      ...(scope.tag === undefined ? {} : { tag: scope.tag }),
     }))
     .sort((left, right) => left.environmentId.localeCompare(right.environmentId));
 }
@@ -258,11 +262,13 @@ export function createOlderSettledThreadAtoms<R, ER, E>(
     execute: Effect.fn("OlderSettledThreads.readPage")(function* (input: {
       readonly generation: number;
       readonly projectIds: ReadonlyArray<ProjectId> | null;
+      readonly tag: ThreadTag | null;
       readonly before: OrchestrationV2OlderSettledCursor;
     }) {
       return yield* request(ORCHESTRATION_V2_WS_METHODS.getOlderSettledThreads, {
         before: input.before,
         ...(input.projectIds === null ? {} : { projectIds: input.projectIds }),
+        ...(input.tag === null ? {} : { tag: input.tag }),
         limit: OLDER_SETTLED_PAGE_SIZE,
       });
     }),
@@ -325,13 +331,15 @@ export function createOlderSettledThreadAtoms<R, ER, E>(
     JSON.stringify([
       scope.environmentId,
       scope.projectIds === null ? null : [...scope.projectIds].sort(),
+      scope.tag ?? null,
       pages,
     ]);
 
   const pagesAtom = Atom.family((key: string) => {
-    const [environmentId, projectIds, pages] = JSON.parse(key) as [
+    const [environmentId, projectIds, tag, pages] = JSON.parse(key) as [
       EnvironmentId,
       ReadonlyArray<ProjectId> | null,
+      ThreadTag | null,
       number,
     ];
     let previous = NO_PAGES;
@@ -359,7 +367,7 @@ export function createOlderSettledThreadAtoms<R, ER, E>(
         const result = get(
           pageReadAtom({
             environmentId,
-            input: { generation: state.generation, projectIds, before: frontier },
+            input: { generation: state.generation, projectIds, tag, before: frontier },
           }),
         );
         const page = selectEnvironmentQueryData(result);
@@ -456,6 +464,7 @@ export function createOlderSettledThreadAtoms<R, ER, E>(
         input: {
           generation: state.generation,
           projectIds: scope.projectIds === null ? null : [...scope.projectIds].sort(),
+          tag: scope.tag ?? null,
           before: result.frontier,
         },
       }),

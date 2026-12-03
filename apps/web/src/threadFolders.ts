@@ -7,7 +7,9 @@ import {
   type ThreadFolder,
   ThreadFolderId,
   threadFolderIdOf,
+  threadFolderTag,
 } from "@t3tools/contracts";
+import type { OlderSettledScope } from "@t3tools/client-runtime/state/threads";
 import { planPinnedReorder } from "@t3tools/client-runtime/state/thread-sort";
 import { pinOrderKeyBetween } from "@t3tools/shared/pinOrderKey";
 import { liveThreadFolders, mergeThreadFolders } from "@t3tools/shared/threadFolders";
@@ -84,6 +86,24 @@ export function planThreadFolderWrites(
     });
   }
   return [...writes.values()];
+}
+
+/** Where a folder's older settled threads load from: the project's checkouts, by its tag. */
+export function threadFolderSettledScopes(
+  members: ReadonlyArray<ThreadFolderMember>,
+  serverConfigs: ServerConfigs,
+  folderId: ThreadFolderId,
+): ReadonlyArray<OlderSettledScope> {
+  const projectIds = new Map<EnvironmentId, ProjectId[]>();
+  for (const { environmentId, id } of members) {
+    if (!supportsThreadFolders(serverConfigs, environmentId)) continue;
+    projectIds.set(environmentId, [...(projectIds.get(environmentId) ?? []), id]);
+  }
+  return [...projectIds].map(([environmentId, ids]) => ({
+    environmentId,
+    projectIds: ids,
+    tag: threadFolderTag(folderId),
+  }));
 }
 
 /** Later than the copy it replaces, even when that came from a machine whose clock runs ahead. */
