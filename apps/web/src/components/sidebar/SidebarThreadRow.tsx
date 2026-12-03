@@ -35,10 +35,12 @@ import {
   type EnvironmentId,
   type EnvironmentMachineKind,
   type ScopedThreadRef,
+  type ThreadFolder,
 } from "@t3tools/contracts";
 
 import type { TimestampFormat } from "@t3tools/contracts/settings";
 import {
+  FolderIcon,
   AlarmClockIcon,
   AlarmClockOffIcon,
   ArrowRightLeftIcon,
@@ -62,6 +64,7 @@ import {
   UserRoundIcon,
   XIcon,
 } from "lucide-react";
+import { projectIconColorClassName } from "../../projectIconColors";
 import {
   memo,
   Fragment,
@@ -528,7 +531,7 @@ function SnoozeMenuButton(props: {
 type SortableThreadRowBag = Pick<
   ReturnType<typeof useSortable>,
   "listeners" | "setNodeRef" | "transform" | "transition" | "isDragging"
->;
+> & { readonly overFolder: boolean };
 
 export const draftSurfaceClassName = "bg-warning/4 hover:bg-warning/8";
 export const draftPenClassName = "size-3 shrink-0 text-warning-foreground";
@@ -563,9 +566,11 @@ export function SortableThreadRow(
     sortableId: string;
     sortableDisabled: boolean;
     contextDrag: boolean;
+    /** Hides the dragged row over a folder, which it would cover. */
+    overFolder: boolean;
   },
 ) {
-  const { sortableId, sortableDisabled, contextDrag, ...rowProps } = props;
+  const { sortableId, sortableDisabled, contextDrag, overFolder, ...rowProps } = props;
   const canOperateThread = useEnvironmentScope(
     rowProps.thread.environmentId,
     AuthOrchestrationOperateScope,
@@ -586,6 +591,7 @@ export function SortableThreadRow(
     transform: contextDrag ? null : transform,
     transition: contextDrag && isDragging ? "transform 150ms ease-out" : transition,
     isDragging: isDragging && !contextDrag,
+    overFolder: isDragging && overFolder,
   };
   // The sidebar arranges rows from quiet shells, which hold still while a
   // thread streams; reading the live shell here re-renders only this row.
@@ -665,6 +671,8 @@ type SidebarThreadRowProps = {
   snoozeSupported: boolean;
   pinningSupported: boolean;
   isPinned: boolean;
+  /** The folder of a thread shown apart from it: pinned, snoozed or settled. */
+  threadFolder?: ThreadFolder | null | undefined;
   sortable?: SortableThreadRowBag | undefined;
   dropVerb: SidebarDropVerb | null;
   dragOverPinned: boolean;
@@ -1169,7 +1177,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
           // A zero-height boundary also makes dnd-kit scale the source to
           // zero. Only projected peers use scaleY as a visibility sentinel.
           visibility:
-            !sortable.isDragging && sortable.transform?.scaleY === 0
+            sortable.overFolder || (!sortable.isDragging && sortable.transform?.scaleY === 0)
               ? ("hidden" as const)
               : undefined,
         },
@@ -1363,6 +1371,18 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
   ) : null;
   const showPin =
     props.isPinned && (!sortable?.isDragging || (props.dragOverPinned && props.dropVerb === null));
+  const folderIndicator =
+    props.threadFolder && variant !== "folder" && variant !== "folder-multiline" ? (
+      <SharedTooltipTrigger
+        render={<span className="inline-flex shrink-0 items-center" />}
+        label={props.threadFolder.name}
+      >
+        <FolderIcon
+          aria-label={gt`In folder ${{ folder: props.threadFolder.name }}`}
+          className={cn("size-3", projectIconColorClassName(props.threadFolder.color))}
+        />
+      </SharedTooltipTrigger>
+    ) : null;
   const pinIndicator = showPin ? (
     props.pinningSupported && canOperateThread && !sortable?.isDragging ? (
       <SharedTooltipTrigger
@@ -1781,6 +1801,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
             {draftIndicator}
             {title}
             {multiline ? titleLineItems : null}
+            {folderIndicator}
             {pinIndicator}
             {hostPressureIcon}
             {multiline || !shows("terminals") ? null : terminalStatusIcon}
@@ -2025,6 +2046,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
               {renderLine("top", topTokens.slice(0, leadingTopTokens))}
               {/* Left of the status slot, the pin would slide when hover swaps the
                   label for the wider row controls. */}
+              {folderIndicator}
               {pinIndicator}
               {hostPressureIcon}
               {renderLine("top", topTokens.slice(leadingTopTokens))}

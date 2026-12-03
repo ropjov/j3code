@@ -3,6 +3,8 @@ import {
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
+  type ServerSettings,
+  ThreadFolderId,
 } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 import { createModelSelection } from "./model.ts";
@@ -325,6 +327,37 @@ describe("resolveNewThreadEnvMode", () => {
 });
 
 describe("projectSettingsOverrides patches", () => {
+  it("merges folders, keeps them through other writers, and clears them on an empty list", () => {
+    const folder = (id: string, name: string, updatedAt: string) => ({
+      id: ThreadFolderId.make(id),
+      name,
+      color: "blue" as const,
+      orderKey: id,
+      updatedAt,
+    });
+    const ideas = folder("a", "Ideas", "2026-12-01T00:00:00.000Z");
+    const bugs = folder("b", "Bugs", "2026-12-01T00:00:00.000Z");
+    const renamed = folder("a", "Plans", "2026-12-02T00:00:00.000Z");
+    const patch = (
+      settings: ServerSettings,
+      entry: ServerSettings["projectSettingsOverrides"][ProjectId],
+    ) => applyServerSettingsPatch(settings, { projectSettingsOverrides: { [projectId]: entry } });
+
+    const stored = patch(DEFAULT_SERVER_SETTINGS, { threadFolders: [renamed] });
+    // Another device added Bugs while it still held the old name.
+    const merged = patch(stored, { defaultAutoPull: true, threadFolders: [ideas, bugs] });
+    expect(merged.projectSettingsOverrides[projectId]).toEqual({
+      defaultAutoPull: true,
+      threadFolders: [renamed, bugs],
+    });
+    expect(patch(merged, {}).projectSettingsOverrides[projectId]).toEqual({
+      threadFolders: [renamed, bugs],
+    });
+    expect(
+      patch(merged, { threadFolders: [] }).projectSettingsOverrides[projectId]?.threadFolders,
+    ).toEqual([]);
+  });
+
   it("replaces a project's entry, removes it with null, and drops empty entries", () => {
     const first = applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, {
       projectSettingsOverrides: {

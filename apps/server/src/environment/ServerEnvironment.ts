@@ -282,6 +282,7 @@ export const make = Effect.gen(function* () {
       environmentIcon: true,
       projectCloneTracking: true,
       projectOrganization: true,
+      threadFolders: true,
       ignoredFileListing: true,
       ignoredFileSearch: true,
       triage: true,

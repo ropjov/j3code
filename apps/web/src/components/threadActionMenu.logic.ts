@@ -2,6 +2,7 @@ import type { ContextMenuItem } from "@t3tools/contracts";
 import type { SnoozePreset } from "@t3tools/client-runtime/state/thread-settled";
 import { msg } from "gt-react";
 
+import type { ThreadFolderMenu } from "../hooks/useThreadFolderActions";
 import { m, type MessageResolver } from "../i18n/messages";
 
 export type ThreadActionMenuId =
@@ -24,6 +25,8 @@ export type ThreadActionMenuId =
   | "regenerate-title"
   | "mark-unread"
   | "share-guest"
+  | "move-folder"
+  | `move-folder:${string}`
   | "move-workspace"
   | "continue-elsewhere"
   | "copy"
@@ -130,6 +133,8 @@ export interface ThreadActionMenuState {
   /** The thread's machine offers links, this client may move threads, and no move is under way. */
   readonly canContinueElsewhere?: boolean;
   readonly canMoveWorkspace?: boolean;
+  /** The project's folders; null or absent where threads cannot be moved between them. */
+  readonly folderMenu?: ThreadFolderMenu | null;
   /** A No project thread with its own folder, on a server that can promote it. */
   readonly canTurnIntoProject?: boolean;
 }
@@ -168,6 +173,43 @@ export function isThreadTriageAction(action: string): boolean {
     action === "unsnooze" ||
     action.startsWith("snooze:")
   );
+}
+
+export function buildMoveToFolderMenuItem(
+  menu: ThreadFolderMenu,
+  resolve: MessageResolver = m,
+): ContextMenuItem<"move-folder" | `move-folder:${string}`> {
+  return {
+    id: "move-folder",
+    label: resolve(msg("Move to folder")),
+    icon: "folder",
+    children: [
+      ...menu.folders.map((folder) => ({
+        id: `move-folder:${folder.id}` as const,
+        label: folder.name,
+        checked: folder.id === menu.currentId,
+      })),
+      ...(menu.folders.length > 0
+        ? [
+            {
+              id: "move-folder:none" as const,
+              label: resolve(msg("No folder")),
+              checked: menu.currentId === null,
+              separatorBefore: true,
+            },
+          ]
+        : []),
+      ...(menu.canCreate
+        ? [
+            {
+              id: "move-folder:new" as const,
+              label: resolve(msg("New folder…")),
+              icon: "folder-plus",
+            },
+          ]
+        : []),
+    ],
+  };
 }
 
 export function buildThreadActionMenuItems(
@@ -254,6 +296,7 @@ export function buildThreadActionMenuItems(
     ...(state.canShareWithGuest
       ? [{ id: "share-guest" as const, label: resolve(msg("Share with guest")), icon: "user-plus" }]
       : []),
+    ...(state.folderMenu ? [buildMoveToFolderMenuItem(state.folderMenu, resolve)] : []),
     ...(state.canMoveWorkspace
       ? [
           {

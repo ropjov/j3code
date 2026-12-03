@@ -55,6 +55,7 @@ import { buildPhysicalToLogicalProjectKeyMap } from "../sidebarProjectGrouping";
 import { threadRuntimeCanArchive } from "@t3tools/client-runtime/state/models";
 import { useCopyToClipboard } from "./useCopyToClipboard";
 import { useNewThreadHandler } from "./useHandleNewThread";
+import { readThreadFolderMenu, useThreadFolderActions } from "./useThreadFolderActions";
 import { useClientSettings } from "./useSettings";
 import { canTurnThreadIntoProject, useThreadActions } from "./useThreadActions";
 
@@ -102,6 +103,7 @@ export function useThreadActionMenu(input: {
   const regenerateThreadTitle = useOrchestrationCommand(threadEnvironment.regenerateTitle, {
     reportFailure: false,
   });
+  const { runFolderPick } = useThreadFolderActions();
   const handleNewThread = useNewThreadHandler();
   const confirmThreadDelete = useClientSettings((s) => s.confirmThreadDelete);
   const confirmThreadArchive = useClientSettings((s) => s.confirmThreadArchive);
@@ -128,6 +130,21 @@ export function useThreadActionMenu(input: {
     if (!thread) return null;
     const now = new Date();
     const configLoaded = readEnvironmentServerConfigLoaded(threadRef.environmentId);
+    const project = projects.find(
+      (candidate) =>
+        candidate.environmentId === threadRef.environmentId && candidate.id === thread.projectId,
+    );
+    const projectKey = project
+      ? logicalProjectKeyByPhysicalKey.get(derivePhysicalProjectKey(project))
+      : undefined;
+    const folderMembers =
+      project === undefined || project.isScratch
+        ? []
+        : projects.filter(
+            (candidate) =>
+              logicalProjectKeyByPhysicalKey.get(derivePhysicalProjectKey(candidate)) ===
+              projectKey,
+          );
     const supports = {
       settlement: configLoaded,
       autoSettleOptOut: readEnvironmentSupportsAutoSettleOptOut(threadRef.environmentId),
@@ -162,6 +179,7 @@ export function useThreadActionMenu(input: {
       canContinueElsewhere:
         threadCanStartHandoff(thread.handoff) && readCanMoveThreads(threadRef.environmentId),
       canTurnIntoProject: canTurnThreadIntoProject(threadRef),
+      folderMenu: readThreadFolderMenu(folderMembers, [threadRef]),
     });
     const run = async (action: ThreadActionMenuId) => {
       const api = readLocalApi();
@@ -176,6 +194,14 @@ export function useThreadActionMenu(input: {
           m(msg("Thread action unavailable")),
           new Error(m(msg("This connection cannot change threads."))),
         );
+        return;
+      }
+      if (action.startsWith("move-folder:")) {
+        runFolderPick(action.slice("move-folder:".length), {
+          projectName: project?.title ?? thread.title,
+          members: folderMembers,
+          threads: [threadRef],
+        });
         return;
       }
       if (action.startsWith("snooze:")) {
