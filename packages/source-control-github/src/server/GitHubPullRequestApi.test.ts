@@ -48,6 +48,37 @@ const unresolvedPullRef = {
   message: "Could not resolve head ref 'refs/pull/7/head'.",
   path: ["repository", "pullRequest", "baseRef", "compare"],
 };
+// GitHub answers a fine-grained token the rollup, and refuses each check run in it.
+const rollupPath = [
+  "repository",
+  "pullRequest",
+  "commits",
+  "nodes",
+  0,
+  "commit",
+  "statusCheckRollup",
+];
+const refusedCheck = (index: number) => ({
+  type: "FORBIDDEN",
+  message: "Resource not accessible by personal access token",
+  path: [...rollupPath, "contexts", "nodes", index],
+});
+const rollupCommits = (
+  state: string,
+  nodes: ReadonlyArray<unknown>,
+  endCursor: string | null = null,
+) => ({
+  nodes: [
+    {
+      commit: {
+        statusCheckRollup: {
+          state,
+          contexts: { nodes, pageInfo: { hasNextPage: endCursor !== null, endCursor } },
+        },
+      },
+    },
+  ],
+});
 const pullRequestInput = { cwd: "/w", repository: "acme/web", host: "github.com", number: 7 };
 type PullRequestRead = (
   input: typeof pullRequestInput,
@@ -1396,6 +1427,55 @@ layer("GitHubPullRequestApi.layer", (it) => {
         expect(Result.isSuccess(eight!) ? eight.success.headBranch : null).toBe("feat/eight");
         expect(mockedExecute).toHaveBeenCalledOnce();
         expect(callAt(0)).toMatchObject({ kind: "graphql", partial: true });
+      }),
+  );
+
+  it.effect(
+    "summarizes a pull request whose token is refused its checks, leaving them unknown",
+    () =>
+      Effect.gen(function* () {
+        mockedExecute.mockReturnValueOnce(
+          Effect.succeed(
+            output(
+              encodeJson({
+                data: {
+                  repository: {
+                    pullRequest: {
+                      number: 7,
+                      title: "Refused checks",
+                      url: "https://github.com/acme/web/pull/7",
+                      author: null,
+                      baseRefName: "main",
+                      headRefName: "feat/seven",
+                      state: "OPEN",
+                      isDraft: false,
+                      mergeable: "MERGEABLE",
+                      reviewDecision: null,
+                      latestReviews: { nodes: [] },
+                      additions: 1,
+                      deletions: 1,
+                      changedFiles: 1,
+                      updatedAt: "2026-08-24T12:34:56.000Z",
+                      mergedAt: null,
+                      closedAt: null,
+                      commits: { nodes: [{ commit: { statusCheckRollup: null } }] },
+                      stack: null,
+                      stackEntry: null,
+                    },
+                  },
+                },
+                errors: [{ ...refusedCheck(0), path: rollupPath }],
+              }),
+            ),
+          ),
+        );
+        const cli = yield* GitHubPullRequestApi.GitHubPullRequestApi;
+        const read = yield* cli.getPullRequestSummary(pullRequestInput).pipe(Effect.forkChild);
+        yield* TestClock.adjust("10 millis");
+        const summary = yield* Fiber.join(read);
+        expect(summary.headBranch).toBe("feat/seven");
+        // Null would say the pull request has no checks, and override the detail's.
+        expect(summary).not.toHaveProperty("checksState");
       }),
   );
 
@@ -3331,6 +3411,98 @@ layer("GitHubPullRequestApi.layer", (it) => {
     }),
   );
 
+  it.effect("lists the head's workflow runs as checks, without those awaiting approval", () =>
+    Effect.gen(function* () {
+      const run = (id: number, fields: Record<string, unknown>) => ({
+        id,
+        name: `run ${id}`,
+        html_url: `https://github.com/acme/web/actions/runs/${id}`,
+        status: "completed",
+        conclusion: "success",
+        event: "pull_request",
+        run_number: id,
+        workflow_id: id,
+        run_started_at: "2026-07-01T00:00:00Z",
+        updated_at: "2026-07-01T00:01:00Z",
+        ...fields,
+      });
+      mockedExecute.mockImplementation(() =>
+        Effect.succeed(
+          output(
+            encodeJson({
+              workflow_runs: [
+                run(1, {}),
+                run(2, { status: "in_progress", conclusion: null }),
+                run(3, { conclusion: "action_required" }),
+                run(4, { status: "action_required", conclusion: null }),
+                run(5, { conclusion: "failure" }),
+                // A newer run of the same workflow replaces the one it cancelled.
+                run(6, { workflow_id: 9, name: "CI", conclusion: "cancelled" }),
+                run(7, { workflow_id: 9, name: "CI" }),
+              ],
+            }),
+          ),
+        ),
+      );
+      const cli = yield* GitHubPullRequestApi.GitHubPullRequestApi;
+
+      const checks = yield* cli.listWorkflowRunChecks({
+        cwd: "/w",
+        repository: "acme/web",
+        host: "github.com",
+        headSha: "abc123",
+      });
+
+      expect(restCallsTo("actions/runs?")[0]?.path).toBe(
+        "repos/acme/web/actions/runs?head_sha=abc123&per_page=100",
+      );
+      expect(
+        checks.map(({ name, status, url }) => [name, status, url?.split("/").at(-1)]).toSorted(),
+      ).toEqual([
+        ["CI", "success", "7"],
+        ["run 1", "success", "1"],
+        ["run 2", "pending", "2"],
+        ["run 5", "failure", "5"],
+      ]);
+    }),
+  );
+
+  it.effect("stops probing check runs a token is refused", () =>
+    Effect.gen(function* () {
+      const sha = "a".repeat(40);
+      let reads = 0;
+      mockedExecute.mockImplementation((call) =>
+        call.kind === "rest" && call.path.endsWith("/pulls/7")
+          ? Effect.succeed(
+              output(encodeJson({ head: { sha, repo: { id: 1 } }, base: { repo: { id: 1 } } })),
+            )
+          : Effect.fail(
+              new GitHubRequestPolicy.GitHubApiResponseError({
+                host: "github.com",
+                operation: "revalidateChecks",
+                status: 403,
+              }),
+            ),
+      );
+      const revalidate = yield* makeChecksRevalidator;
+      const read = Effect.sync(() => {
+        reads++;
+        return { state: "open" as const, checks: [], headSha: sha };
+      });
+      yield* revalidate(pullRequestInput, read);
+      const probes = mockedExecute.mock.calls.length;
+      yield* revalidate(pullRequestInput, read);
+      expect(reads).toBe(2);
+      expect(mockedExecute).toHaveBeenCalledTimes(probes);
+    }).pipe(
+      Effect.provideService(GitHubRequestPolicy.PinnedGitHubCredential, {
+        host: "github.com",
+        token: Redacted.make("token"),
+        credentialFingerprint: "refused-check-runs",
+      }),
+    ),
+  );
+
   it.effect.each([true, false])(
     "refuses ambiguous workflow approval (fork: %s)",
     (isCrossRepository) =>
@@ -4202,6 +4374,7 @@ layer("GitHubPullRequestApi.layer", (it) => {
                     {
                       commit: {
                         statusCheckRollup: {
+                          state: "SUCCESS",
                           contexts: {
                             nodes: [
                               checkRun({
@@ -4299,14 +4472,19 @@ layer("GitHubPullRequestApi.layer", (it) => {
 
   it.effect("fails a missing pull ref beside another error, in GitHub's words", () =>
     Effect.gen(function* () {
-      const refusedChecks = {
+      const refusedLabels = {
         type: "FORBIDDEN",
         message: "Resource not accessible by integration",
-        path: ["repository", "pullRequest", "commits", "nodes", 0, "commit", "statusCheckRollup"],
+        path: ["repository", "pullRequest", "labels"],
       };
       mockedExecute.mockReturnValueOnce(
         Effect.succeed(
-          output(encodeJson({ ...unresolvedCore, errors: [unresolvedPullRef, refusedChecks] })),
+          output(
+            encodeJson({
+              ...unresolvedCore,
+              errors: [unresolvedPullRef, refusedCheck(0), refusedLabels],
+            }),
+          ),
         ),
       );
       const cli = yield* GitHubPullRequestApi.GitHubPullRequestApi;
@@ -4316,9 +4494,194 @@ layer("GitHubPullRequestApi.layer", (it) => {
         status: 200,
         githubErrors: [
           "Could not resolve head ref 'refs/pull/7/head'. (at repository.pullRequest.baseRef.compare)",
-          "Resource not accessible by integration (at repository.pullRequest.commits.nodes.0.commit.statusCheckRollup)",
+          "Resource not accessible by personal access token (at repository.pullRequest.commits.nodes.0.commit.statusCheckRollup.contexts.nodes.0)",
+          "Resource not accessible by integration (at repository.pullRequest.labels)",
         ],
       });
+    }),
+  );
+
+  const readableStatus = {
+    __typename: "StatusContext",
+    context: "deploy",
+    state: "SUCCESS",
+    targetUrl: null,
+    createdAt: "2026-07-01T00:00:00Z",
+    description: null,
+    isRequired: true,
+  };
+  const hiddenChecks = {
+    name: "All checks",
+    description: "GitHub's result for every check. This token cannot read them one by one.",
+    url: "https://github.com/acme/web/pull/7/checks",
+  };
+  it.effect.each([
+    {
+      description: "every check run",
+      commits: rollupCommits("FAILURE", [null, null]),
+      errors: [refusedCheck(0), refusedCheck(1)],
+      checks: [{ ...hiddenChecks, status: "failure" }],
+      checksState: "failing",
+    },
+    {
+      // What is required is unknown among hidden checks, so no readable one may stand for the gate.
+      description: "check runs beside a readable required status",
+      commits: rollupCommits("PENDING", [null, readableStatus]),
+      errors: [refusedCheck(0)],
+      checks: [
+        { ...hiddenChecks, status: "pending" },
+        { name: "deploy", status: "success", description: null, url: null },
+      ],
+      checksState: "pending",
+    },
+    {
+      description: "the rollup itself",
+      commits: { nodes: [{ commit: { statusCheckRollup: null } }] },
+      errors: [{ ...refusedCheck(0), path: rollupPath }],
+      checks: [{ ...hiddenChecks, status: "pending", placeholder: true }],
+      checksState: "pending",
+    },
+    {
+      description: "checks past the first page, without reading on",
+      commits: rollupCommits("SUCCESS", [null], "c1"),
+      errors: [refusedCheck(0)],
+      checks: [{ ...hiddenChecks, status: "success" }],
+      checksState: "passing",
+    },
+    {
+      description: "checks and a missing pull ref",
+      commits: rollupCommits("SUCCESS", [null]),
+      errors: [refusedCheck(0), unresolvedPullRef],
+      checks: [{ ...hiddenChecks, status: "success" }],
+      checksState: "passing",
+    },
+  ])(
+    "reads a pull request whose token is refused $description",
+    ({ commits, errors, checks, checksState }) =>
+      Effect.gen(function* () {
+        mockedExecute.mockReturnValueOnce(
+          Effect.succeed(output(encodeJson({ ...coreResponse({ commits }), errors }))),
+        );
+        const cli = yield* GitHubPullRequestApi.GitHubPullRequestApi;
+        const detail = yield* cli.getPullRequestDetail(pullRequestInput);
+        expect(detail).toMatchObject({ number: 7, checksRefused: true, checksState });
+        expect(detail.checks).toEqual(checks);
+        expect(mockedExecute).toHaveBeenCalledOnce();
+      }),
+  );
+
+  it.effect("reads a pull request whose token is refused checks and a reviewer", () =>
+    Effect.gen(function* () {
+      const commits = rollupCommits("SUCCESS", [null]);
+      mockedExecute
+        .mockReturnValueOnce(
+          Effect.succeed(
+            output(
+              encodeJson({
+                ...coreResponse({ commits }),
+                errors: [refusedCheck(0), refusedReviewer],
+              }),
+            ),
+          ),
+        )
+        .mockReturnValueOnce(
+          Effect.succeed(
+            output(encodeJson({ ...coreResponse({ commits }), errors: [refusedCheck(0)] })),
+          ),
+        );
+      const cli = yield* GitHubPullRequestApi.GitHubPullRequestApi;
+      const detail = yield* cli.getPullRequestDetail({
+        ...pullRequestInput,
+        repository: "acme/refused-checks-and-reviewer",
+      });
+      expect(detail.checks).toEqual([{ ...hiddenChecks, status: "success" }]);
+      expect(variablesOf("PullRequestCore").map((v) => v["requestedReviewers"])).toEqual([100, 0]);
+    }),
+  );
+
+  it.effect("stands in for every check when a later page of them is refused", () =>
+    Effect.gen(function* () {
+      mockedExecute
+        .mockReturnValueOnce(
+          Effect.succeed(
+            output(
+              encodeJson(
+                coreResponse({ commits: rollupCommits("FAILURE", [readableStatus], "c1") }),
+              ),
+            ),
+          ),
+        )
+        .mockReturnValueOnce(
+          Effect.succeed(
+            output(
+              encodeJson({
+                data: {
+                  repository: {
+                    pullRequest: {
+                      headRefOid: "abc123",
+                      commits: rollupCommits("FAILURE", [null]),
+                    },
+                  },
+                },
+                errors: [refusedCheck(0)],
+              }),
+            ),
+          ),
+        );
+      const cli = yield* GitHubPullRequestApi.GitHubPullRequestApi;
+      const detail = yield* cli.getPullRequestDetail(pullRequestInput);
+      expect(detail.checksRefused).toBe(true);
+      expect(detail.checks).toEqual([
+        { ...hiddenChecks, status: "failure" },
+        { name: "deploy", status: "success", description: null, url: null },
+      ]);
+    }),
+  );
+
+  it.effect("lists pull requests whose token is refused their checks", () =>
+    Effect.gen(function* () {
+      mockedExecute.mockReturnValue(
+        Effect.succeed(
+          output(
+            encodeJson({
+              data: {
+                search: {
+                  pageInfo: lastPage,
+                  nodes: rows(1, 7, () => ({
+                    commits: { nodes: [{ commit: { statusCheckRollup: null } }] },
+                  })),
+                },
+              },
+              errors: [
+                {
+                  ...refusedCheck(0),
+                  path: [
+                    "search",
+                    "nodes",
+                    0,
+                    "commits",
+                    "nodes",
+                    0,
+                    "commit",
+                    "statusCheckRollup",
+                  ],
+                },
+              ],
+            }),
+          ),
+        ),
+      );
+      const cli = yield* GitHubPullRequestApi.GitHubPullRequestApi;
+      const batch = yield* cli.searchPullRequests({
+        cwd: "/w",
+        host: "github.com",
+        repositories: ["acme/web"],
+        state: "open",
+        involvement: "all",
+        viewer: "octocat",
+        limit: 10,
+      });
+      expect(batch.items).toMatchObject([{ number: 7, checksState: null }]);
     }),
   );
 
@@ -4367,6 +4730,7 @@ layer("GitHubPullRequestApi.layer", (it) => {
                       {
                         commit: {
                           statusCheckRollup: {
+                            state: "SUCCESS",
                             contexts: {
                               nodes: [checkRun({ name: "first", conclusion: "SUCCESS" })],
                               pageInfo: { hasNextPage: true, endCursor: "c1" },
@@ -4427,6 +4791,7 @@ layer("GitHubPullRequestApi.layer", (it) => {
               {
                 commit: {
                   statusCheckRollup: {
+                    state: "SUCCESS",
                     contexts: {
                       nodes: [],
                       pageInfo: { hasNextPage: true, endCursor: "c1" },

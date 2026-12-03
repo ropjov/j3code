@@ -482,6 +482,23 @@ const sameRepositoryChecks = [
   },
 ];
 
+const refusedRollup = [
+  {
+    name: "All checks",
+    status: "failure" as const,
+    description: null,
+    url: "https://github.com/acme/web/pull/7/checks",
+  },
+];
+const workflowRunChecks = [
+  {
+    name: "CI",
+    status: "failure" as const,
+    description: null,
+    url: "https://github.com/acme/web/actions/runs/202",
+  },
+];
+
 it.effect("adds unstarted same-repository workflow runs as pending, not as approvals", () =>
   Effect.gen(function* () {
     const provider = yield* make;
@@ -534,6 +551,70 @@ it.effect("adds unstarted same-repository workflow runs as pending, not as appro
             mergeCapabilities: { merge: true, squash: true, rebase: true },
             autoMergeAllowed: true,
           }),
+      }),
+    ),
+  ),
+);
+
+it.effect("lists workflow runs in place of check runs the token is refused", () =>
+  Effect.gen(function* () {
+    const provider = yield* make;
+    const detail = yield* provider.getChangeRequest({
+      cwd: "/w",
+      repository: "acme/web",
+      host: "github.com",
+      number: 7,
+    });
+
+    expect(detail.checks).toEqual([...refusedRollup, ...workflowRunChecks]);
+  }).pipe(
+    Effect.provide(
+      Layer.mock(GitHubPullRequestApi.GitHubPullRequestApi)({
+        getPullRequestDetail: () =>
+          Effect.succeed({
+            ...openDetail,
+            // A finished pull request lists them too, though nothing of it is left running.
+            state: "merged",
+            isCrossRepository: false,
+            checks: refusedRollup,
+            checksRefused: true,
+          }),
+        listWorkflowRunChecks: () => Effect.succeed(workflowRunChecks),
+      }),
+    ),
+  ),
+);
+
+it.effect("keeps a pull request readable when the token is refused workflow runs too", () =>
+  Effect.gen(function* () {
+    const provider = yield* make;
+    const detail = yield* provider.getChangeRequest({
+      cwd: "/w",
+      repository: "acme/web",
+      host: "github.com",
+      number: 7,
+    });
+
+    expect(detail.checks).toEqual(refusedRollup);
+  }).pipe(
+    Effect.provide(
+      Layer.mock(GitHubPullRequestApi.GitHubPullRequestApi)({
+        getPullRequestDetail: () =>
+          Effect.succeed({
+            ...openDetail,
+            isCrossRepository: false,
+            checks: refusedRollup,
+            checksRefused: true,
+          }),
+        listWorkflowRunChecks: () =>
+          Effect.fail(
+            new GitHubRequestPolicy.GitHubApiResponseError({
+              host: "github.com",
+              operation: "listWorkflowRunChecks",
+              status: 403,
+            }),
+          ),
+        listWorkflowRunsRequiringApproval: () => Effect.succeed([]),
       }),
     ),
   ),

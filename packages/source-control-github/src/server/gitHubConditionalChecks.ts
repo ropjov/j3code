@@ -49,7 +49,8 @@ export const KnownWorkflowRuns = Context.Reference<{
 
 type Validator = { etag: string | undefined; next: boolean; body: string };
 
-const UNSUPPORTED_STATUSES = new Set([404, 405, 501]);
+// Rate limits fail as their own error, so a 403 is a token GitHub does not let read checks.
+const UNSUPPORTED_STATUSES = new Set([403, 404, 405, 501]);
 
 export const makeChecksRevalidator = Effect.gen(function* () {
   const api = yield* GitHubRest.GitHubRest;
