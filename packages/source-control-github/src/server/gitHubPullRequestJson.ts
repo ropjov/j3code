@@ -231,6 +231,12 @@ const RawWorkflowRunsSchema = Schema.Struct({
       name: Schema.optional(Schema.NullOr(Schema.String)),
       html_url: Schema.optional(Schema.NullOr(Schema.String)),
       status: Schema.optional(Schema.NullOr(Schema.String)),
+      conclusion: Schema.optional(Schema.NullOr(Schema.String)),
+      event: Schema.optional(Schema.NullOr(Schema.String)),
+      run_number: Schema.optional(Schema.NullOr(Schema.Int)),
+      workflow_id: Schema.optional(Schema.NullOr(Schema.Int)),
+      run_started_at: Schema.optional(Schema.NullOr(Schema.String)),
+      updated_at: Schema.optional(Schema.NullOr(Schema.String)),
     }),
   ),
 });
@@ -996,13 +1002,17 @@ export interface GitHubPullRequestSummary {
   readonly deletions: number;
   readonly changedFiles: number;
   readonly reviewDecision: PullRequestReviewDecision | null;
-  readonly checksState: PullRequestChecksState | null;
+  /** Null means no checks; absent means the token may not read them. */
+  readonly checksState?: PullRequestChecksState | null;
   readonly mergeability: PullRequestMergeability;
   /** Null means no stack; absent means not requested. */
   readonly stack?: PullRequestStackMembership | null;
 }
 
-export function toPullRequestSummary(pr: SummarizedPullRequest): GitHubPullRequestSummary {
+export function toPullRequestSummary(
+  pr: SummarizedPullRequest,
+  checksRefused: boolean,
+): GitHubPullRequestSummary {
   return {
     number: pr.number,
     title: pr.title,
@@ -1019,7 +1029,7 @@ export function toPullRequestSummary(pr: SummarizedPullRequest): GitHubPullReque
     deletions: pr.deletions,
     changedFiles: pr.changedFiles,
     reviewDecision: toReviewDecisionWithReviews(pr.reviewDecision, nodesOf(pr.latestReviews)),
-    checksState: rollupChecksState(rollupStates(pr.commits)),
+    ...(checksRefused ? {} : { checksState: rollupChecksState(rollupStates(pr.commits)) }),
     mergeability: toMergeability(pr.mergeable),
     ...(pr.stack === undefined ? {} : { stack: toStackMembership(pr) ?? null }),
   };
@@ -1080,6 +1090,8 @@ export interface GitHubPullRequestCore extends GitHubPullRequestDetail {
   readonly viewerAccess: GitHubViewerAccess & GitHubRepositoryAccess;
   readonly comparison: GitHubBaseComparison | null;
   readonly checksTruncated: boolean;
+  /** The token may not read check runs, so `checks` opens with GitHub's verdict on all of them. */
+  readonly checksRefused?: true;
 }
 
 type CoreRequestedReviewer = NonNullable<
@@ -1165,6 +1177,34 @@ export function toPullRequestCore(result: PullRequestCore.Result): GitHubPullReq
   };
 }
 
+/**
+ * Stands GitHub's verdict on every check in for those the token may not read. Which of them are
+ * required is unknown too, so no check the token can read is left to decide for the rest.
+ */
+export function withRefusedChecks(
+  core: GitHubPullRequestCore,
+  result: PullRequestCore.Result,
+): GitHubPullRequestCore {
+  const commit = nodesOf(result.repository?.pullRequest?.commits)[0]?.commit;
+  const state = trimmed(commit?.statusCheckRollup?.state);
+  const status = state === null ? "pending" : toCheckStatus({ state });
+  return {
+    ...core,
+    checksState: rollupCheckStatuses([status]),
+    checks: [
+      {
+        name: "All checks",
+        status,
+        description: "GitHub's result for every check. This token cannot read them one by one.",
+        url: `${core.url}/checks`,
+        ...(state === null ? { placeholder: true } : {}),
+      },
+      ...core.checks.map(({ required: _, ...check }) => check),
+    ],
+    checksRefused: true,
+  };
+}
+
 export interface GitHubWorkflowRunPage {
   readonly runs: ReadonlyArray<GitHubWorkflowRunApproval>;
   readonly rawCount: number;
@@ -1210,6 +1250,36 @@ export function decodeUnfinishedWorkflowRunsJson(
         name: trimmed(run.name) ?? `Workflow run ${run.id}`,
         url: trimmed(run.html_url),
       })),
+  );
+}
+
+/** Workflow runs as checks. Those awaiting approval are read separately. */
+export function decodeWorkflowRunChecksJson(
+  raw: string,
+): Result.Result<ReadonlyArray<PullRequestCheck>, DecodeFailure> {
+  const decoded = decodeWorkflowRuns(raw);
+  if (!Result.isSuccess(decoded)) return Result.fail(decoded.failure);
+  return Result.succeed(
+    toChecks(
+      decoded.success.workflow_runs
+        .filter((run) => run.status !== "action_required" && run.conclusion !== "action_required")
+        .map((run) => {
+          const workflow = run.workflow_id == null ? null : `${run.workflow_id}`;
+          return {
+            name: trimmed(run.name) ?? `Workflow run ${run.id}`,
+            status: run.status,
+            conclusion: run.conclusion,
+            detailsUrl: run.html_url,
+            startedAt: run.run_started_at,
+            completedAt: run.updated_at,
+            workflowName: workflow,
+            workflowRun:
+              workflow === null || run.event == null || run.run_number == null
+                ? null
+                : { event: run.event, runNumber: run.run_number, workflow: { id: workflow } },
+          };
+        }),
+    ),
   );
 }
 

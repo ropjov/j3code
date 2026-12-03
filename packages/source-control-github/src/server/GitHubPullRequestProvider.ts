@@ -384,23 +384,33 @@ export const make = Effect.gen(function* () {
                 )
         ).pipe(
           Effect.zip(
-            pullRequest.state !== "open" || pullRequest.headSha == null
-              ? Effect.succeed([] as ReadonlyArray<GitHubWorkflowRunApproval>)
-              : cli.listUnfinishedWorkflowRuns({ ...input, headSha: pullRequest.headSha }).pipe(
+            pullRequest.headSha == null ||
+              (pullRequest.state !== "open" && pullRequest.checksRefused !== true)
+              ? Effect.succeed(pullRequest.checks)
+              : (pullRequest.checksRefused === true
+                  ? cli
+                      .listWorkflowRunChecks({ ...input, headSha: pullRequest.headSha })
+                      .pipe(Effect.map((runs) => [...pullRequest.checks, ...runs]))
+                  : cli
+                      .listUnfinishedWorkflowRuns({ ...input, headSha: pullRequest.headSha })
+                      .pipe(
+                        Effect.map((runs) => withUnfinishedWorkflowRuns(pullRequest.checks, runs)),
+                      )
+                ).pipe(
                   Effect.catchIf(
                     (error) =>
                       error._tag !== "GitHubApiRateLimitError" &&
                       error._tag !== "SourceControlRateLimitPausedError",
-                    () => Effect.succeed([] as ReadonlyArray<GitHubWorkflowRunApproval>),
+                    () => Effect.succeed(pullRequest.checks),
                   ),
                 ),
             { concurrent: true },
           ),
-          Effect.map(([workflowApprovals, unfinishedRuns]) => ({
+          Effect.map(([workflowApprovals, checks]) => ({
             ...pullRequest,
             author: withAvatar(pullRequest.author, new Map(), input.host),
             checks: withWorkflowApprovals(
-              withUnfinishedWorkflowRuns(pullRequest.checks, unfinishedRuns),
+              checks,
               workflowApprovals.runs,
               workflowApprovals.unavailable,
             ),

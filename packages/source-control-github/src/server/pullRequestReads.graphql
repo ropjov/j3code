@@ -177,6 +177,8 @@ query PullRequestCore(
         nodes {
           commit {
             statusCheckRollup {
+              # The verdict on every check, which a token refused the contexts may still read.
+              state
               contexts(first: 100) {
                 nodes {
                   ...CheckContext
