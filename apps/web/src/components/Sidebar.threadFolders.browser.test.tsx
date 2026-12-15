@@ -3,7 +3,7 @@ import { ProjectId, ThreadFolderId, type ThreadFolder } from "@t3tools/contracts
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 import type * as Context from "effect/Context";
 import { expect, it, vi } from "vite-plus/test";
-import { page } from "vite-plus/test/browser";
+import { page, userEvent } from "vite-plus/test/browser";
 
 import { AppRoot } from "~/AppRoot";
 // The thread route loads ChatView lazily; its first transform would eat the test's timeout.
@@ -55,20 +55,28 @@ const pointer = (type: string, x: number, y: number) =>
     clientY: y,
   });
 
-it("files a thread dropped on its project's folder and ignores another project's folder", async () => {
+// One test, since the app keeps its connection for the whole file.
+it("holds settled threads, takes drops of its own project's threads and ignores other folders", async () => {
   await page.viewport(1400, 900);
   const thread = threadWithHistory("visible", 1);
   const other = ProjectId.make("project-other");
-  using _environment = installFakeEnvironment([thread], {
-    acceptCommands: true,
-    extraProjects: [{ id: other, title: "other" }],
-    settings: {
-      projectSettingsOverrides: {
-        [PROJECT_ID]: { threadFolders: [folder("mine", "Mine")] },
-        [other]: { threadFolders: [folder("theirs", "Theirs")] },
+  using _environment = installFakeEnvironment(
+    [
+      thread,
+      { ...threadWithHistory("filed", 1), settled: true, tags: ["folder:mine"] },
+      { ...threadWithHistory("loose", 1), settled: true, tags: ["folder:deleted"] },
+    ],
+    {
+      acceptCommands: true,
+      extraProjects: [{ id: other, title: "other" }],
+      settings: {
+        projectSettingsOverrides: {
+          [PROJECT_ID]: { threadFolders: [folder("mine", "Mine")] },
+          [other]: { threadFolders: [folder("theirs", "Theirs")] },
+        },
       },
     },
-  });
+  );
   __setClientSettingsForTests({
     ...DEFAULT_CLIENT_SETTINGS,
     onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
@@ -86,6 +94,17 @@ it("files a thread dropped on its project's folder and ignores another project's
     page.getByTestId("sidebar-thread-folder").filter({ hasText: name });
   await expect.element(row).toBeVisible();
   await expect.element(header("Theirs")).toBeVisible();
+
+  await expect
+    .element(page.getByTestId("sidebar-settled-shelf-toggle"))
+    .toHaveTextContent("Settled1");
+  const folders = page.getByTestId("sidebar-thread-folders");
+  const folderSettled = folders.getByRole("button", { name: /^Settled/ });
+  // The shift guard drops pointer presses on a row that appeared under 500ms ago; keys pass.
+  folderSettled.element().focus();
+  await userEvent.keyboard("{Enter}");
+  await expect.element(folders.getByText("Thread filed")).toBeInTheDocument();
+  expect(folders.getByText("Thread loose").query()).toBeNull();
 
   const dragTo = async (name: string) => {
     const from = row.element().getBoundingClientRect();

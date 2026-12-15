@@ -52,7 +52,7 @@ Sort a project's threads into your own named, colored folders (web/desktop). Thr
 - **Move threads**: Drag threads onto a folder, or select several and use **Move to folder**. To take one out, drag it to **Remove from folder** or choose **No folder**. A folder only takes threads from its own project.
 - **Start inside a folder**: Use **+** on the folder.
 
-Running threads stay in their folder instead of moving to **Working**. Pinned, snoozed and settled threads show in those sections with a folder marker and return to the folder afterwards. A project open on several machines shares its folders; each machine's server must support them. Folders are hidden while threads are grouped by project.
+Running threads stay in their folder instead of moving to **Working**, and settled threads move to the folder's own **Settled** row. Pinned and snoozed threads show in those sections with a folder marker and return to the folder afterwards. A project open on several machines shares its folders; each machine's server must support them. Folders are hidden while threads are grouped by project.
 
 ### Group threads by project (beta)
 
