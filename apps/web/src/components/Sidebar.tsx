@@ -14,9 +14,10 @@ import {
   readThreadFolderMenu,
   useThreadFolderActions,
 } from "../hooks/useThreadFolderActions";
-import { findThreadFolder, readThreadFolders } from "../threadFolders";
+import { findThreadFolder, readThreadFolders, threadFolderSettledScopes } from "../threadFolders";
 import { openThreadFolderDialog } from "./threadFolderDialogState";
 import {
+  sidebarFolderSettledRowId,
   SidebarThreadFolders,
   sidebarThreadFolderRowId,
   type SidebarThreadFolderSection,
@@ -534,6 +535,9 @@ function useSidebarThreads(input: {
   const projectExpandedById = useUiStateStore((store) => store.projectExpandedById);
   const setProjectExpanded = useUiStateStore((store) => store.setProjectExpanded);
   const [showAllFolderKeys, setShowAllFolderKeys] = useState<ReadonlySet<string>>(() => new Set());
+  const [folderSettledCounts, setFolderSettledCounts] = useState<
+    ReadonlyMap<ThreadFolderId, number>
+  >(() => new Map());
   const [settledTail, setSettledTail] = useState({
     scopeKey: projectScopeKey,
     count: SETTLED_TAIL_INITIAL_COUNT,
@@ -621,11 +625,19 @@ function useSidebarThreads(input: {
   const threadFolderSections = threadFolderSources.flatMap(({ group, folders }) =>
     folders.flatMap((folder): SidebarThreadFolderSection[] => {
       const filed = partition.filedByFolder.get(folder.id) ?? EMPTY_THREADS;
-      if (group.archived && filed.length === 0) return [];
+      const settled = partition.settledByFolder.get(folder.id) ?? EMPTY_THREADS;
+      if (group.archived && filed.length + settled.length === 0) return [];
       const collapsed = !resolveProjectExpanded(projectExpandedById, [
         sidebarThreadFolderRowId(folder),
       ]);
       const listed = collapsed ? routeThreadOnly(filed, routeRowThreadKey) : filed;
+      const settledExpanded =
+        !collapsed && projectExpandedById[sidebarFolderSettledRowId(folder)] === true;
+      const settledVisible = folderSettledCounts.get(folder.id) ?? SETTLED_TAIL_INITIAL_COUNT;
+      const settledHead = settledExpanded ? settled.slice(0, settledVisible) : EMPTY_THREADS;
+      const settledRoute = routeThreadOnly(settled.slice(settledHead.length), routeRowThreadKey);
+      const settledShown =
+        settledRoute.length === 0 ? settledHead : [...settledHead, ...settledRoute];
       return [
         {
           folder,
@@ -636,14 +648,22 @@ function useSidebarThreads(input: {
           hiddenThreads: collapsed
             ? filed.filter((thread) => threadShellKey(thread) !== routeRowThreadKey)
             : EMPTY_THREADS,
+          settled: {
+            expanded: settledExpanded,
+            threads: settledShown,
+            known: settled,
+            visibleCount: settledVisible,
+            scopes: threadFolderSettledScopes(group.memberProjects, serverConfigs, folder.id),
+          },
         },
       ];
     }),
   );
   const filedThreads = [...partition.filedByFolder.values()].flat();
+  const filedSettledThreads = [...partition.settledByFolder.values()].flat();
   const orderedThreads = [
     ...pinnedThreads,
-    ...threadFolderSections.flatMap((section) => section.threads),
+    ...threadFolderSections.flatMap((section) => [...section.threads, ...section.settled.threads]),
     ...(projectFolders === null
       ? activeThreads
       : projectFolders.flatMap((folder) => folder.threads)),
@@ -659,6 +679,7 @@ function useSidebarThreads(input: {
     [workingThreads, "working"],
     [snoozedThreads, "snoozed"],
     [settledThreads, "settled"],
+    [filedSettledThreads, "settled"],
   ] as const) {
     for (const thread of list) sectionByThreadKey.set(threadShellKey(thread), section);
   }
@@ -673,6 +694,7 @@ function useSidebarThreads(input: {
       ...workingThreads,
       ...snoozedThreads,
       ...settledThreads,
+      ...filedSettledThreads,
     ],
     settledVisibleCount,
     settledCount,
@@ -690,7 +712,13 @@ function useSidebarThreads(input: {
     workingShelfExpanded,
     toggleWorkingShelf: () => setWorkingShelfExpanded((value) => !value),
     threadFolderSections,
-    filedThreadKeys: new Set(filedThreads.map(threadShellKey)),
+    filedThreadKeys: new Set([...filedThreads, ...filedSettledThreads].map(threadShellKey)),
+    toggleFolderSettled: ({ folder, settled }: SidebarThreadFolderSection) =>
+      setProjectExpanded([sidebarFolderSettledRowId(folder)], !settled.expanded),
+    showMoreFolderSettled: ({ folder, settled }: SidebarThreadFolderSection) =>
+      setFolderSettledCounts((current) =>
+        new Map(current).set(folder.id, settled.visibleCount + SETTLED_TAIL_PAGE_COUNT),
+      ),
     toggleThreadFolder: ({ folder, collapsed }: SidebarThreadFolderSection) =>
       setProjectExpanded([sidebarThreadFolderRowId(folder)], collapsed),
     projectFolders,
@@ -709,7 +737,7 @@ function useSidebarThreads(input: {
     visibleWorkingThreads,
     orderedThreadKeys: orderedThreads.map(threadShellKey),
     threadByKey: new Map(orderedThreads.map((thread) => [threadShellKey(thread), thread] as const)),
-    settledThreadKeys: new Set(settledThreads.map(threadShellKey)),
+    settledThreadKeys: new Set([...settledThreads, ...filedSettledThreads].map(threadShellKey)),
     snoozedThreadKeys: new Set(snoozedThreads.map(threadShellKey)),
     sectionByThreadKey,
     pinnedKeys: pinnedThreads.map(threadShellKey),
@@ -759,6 +787,7 @@ function partitionSidebarThreads(input: SidebarThreadPartitionInput) {
   );
   const threadFolderByKey = new Map<string, ThreadFolder>();
   const filedByFolder = new Map<ThreadFolderId, EnvironmentThreadShell[]>();
+  const settledByFolder = new Map<ThreadFolderId, EnvironmentThreadShell[]>();
   const { draggableThreadKeys, activeReorderableThreadKeys } = resolveSidebarReorderableThreadKeys({
     threads: visible,
     serverConfigs,
@@ -772,12 +801,15 @@ function partitionSidebarThreads(input: SidebarThreadPartitionInput) {
       foldersByProject.get(`${thread.environmentId}:${thread.projectId}`) ?? [],
     );
     if (folder !== null) threadFolderByKey.set(threadKey, folder);
-    const activeList = (candidate: EnvironmentThreadShell, manuallyMoved = false) => {
-      if (folder === null) return inbox(candidate, manuallyMoved);
-      const filed = filedByFolder.get(folder.id) ?? [];
-      filedByFolder.set(folder.id, filed);
-      return filed;
+    const folderList = (lists: Map<ThreadFolderId, EnvironmentThreadShell[]>) => {
+      if (folder === null) return null;
+      const list = lists.get(folder.id) ?? [];
+      lists.set(folder.id, list);
+      return list;
     };
+    const activeList = (candidate: EnvironmentThreadShell, manuallyMoved = false) =>
+      folderList(filedByFolder) ?? inbox(candidate, manuallyMoved);
+    const settledList = () => folderList(settledByFolder) ?? settled;
     if (optimisticDrop?.key === threadKey) {
       const projected = applySidebarThreadDrop(
         thread,
@@ -788,7 +820,7 @@ function partitionSidebarThreads(input: SidebarThreadPartitionInput) {
       (optimisticDrop.section === "pinned"
         ? pinned
         : optimisticDrop.section === "settled"
-          ? settled
+          ? settledList()
           : activeList(projected, true)
       ).push(
         optimisticDrop.clearsSnooze
@@ -804,7 +836,7 @@ function partitionSidebarThreads(input: SidebarThreadPartitionInput) {
       (section === "snoozed"
         ? snoozed
         : section === "settled"
-          ? settled
+          ? settledList()
           : section === "pinned"
             ? pinned
             : activeList(thread)
@@ -834,6 +866,9 @@ function partitionSidebarThreads(input: SidebarThreadPartitionInput) {
     threadFolderByKey,
     filedByFolder: new Map(
       [...filedByFolder].map(([folderId, list]) => [folderId, sortActive(list)] as const),
+    ),
+    settledByFolder: new Map(
+      [...settledByFolder].map(([folderId, list]) => [folderId, sortSettledThreads(list)] as const),
     ),
     activeThreads:
       optimisticDrop?.section !== "active" || optimisticDrop.order === null
@@ -1504,6 +1539,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     threadFolderSections,
     filedThreadKeys,
     toggleThreadFolder,
+    toggleFolderSettled,
+    showMoreFolderSettled,
     projectFolders,
     toggleProjectFolder,
     toggleProjectFolderShowAll,
@@ -2238,6 +2275,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     });
   };
   const hasProjectFolders = projectFolders !== null && projectFolders.length > 0;
+  // The server counts older settled threads per project, so some of them may belong to folders.
+  const settledCountIsExact =
+    threadFolderSections.length === 0 || settledCount === settledThreads.length;
+  const settledCountLabel = settledCountIsExact ? settledCount : `${settledThreads.length}+`;
   const sidebarListItemsFresh = ((): readonly SidebarListItem[] => {
     const rowsOf = (
       list: readonly EnvironmentThreadShell[],
@@ -2317,7 +2358,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       )
       .join("\n") ?? "",
     threadFolderSections
-      .map(({ folder, threads }) => `${folder.id}:${threads.map(threadShellKey).join(",")}`)
+      .map(
+        ({ folder, threads, settled }) =>
+          `${folder.id}:${[...threads, ...settled.threads].map(threadShellKey).join(",")}`,
+      )
       .join("\n"),
     visibleDraftSessionCount,
     routeDraftIdForRows ?? "",
@@ -4158,10 +4202,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                               offersUnfile={
                                 dragState !== null && filedThreadKeys.has(dragState.activeKey)
                               }
-                              renderRow={(thread, folderRow) =>
-                                renderThreadRow(thread, "active", folderRow)
+                              renderRow={(thread, section, parentRow) =>
+                                renderThreadRow(thread, section, parentRow)
                               }
                               onToggle={toggleThreadFolder}
+                              onToggleSettled={toggleFolderSettled}
+                              onShowMoreSettled={showMoreFolderSettled}
                               onNewThread={startThreadInThreadFolder}
                               onContextMenu={handleThreadFolderContextMenu}
                             />,
@@ -4235,7 +4281,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                                 workingThreads.length + snoozedThreads.length === 0 && "mt-auto",
                               )}
                               label={gt({ context: "sidebar section" })`Settled`}
-                              count={settledCount}
+                              count={settledCountLabel}
                               dragging={from !== null}
                               isDropTarget={dragTargetSection === "settled"}
                               toggle={{
@@ -4288,13 +4334,15 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                           ? gt`Loading`
                           : olderSettledShelf.failed
                             ? gt`Could not load older threads. Retry`
-                            : gt`${plural(
-                                { count: Math.min(hiddenSettledCount, SETTLED_TAIL_PAGE_COUNT) },
-                                {
-                                  one: part`Show ${{ count: Math.min(hiddenSettledCount, SETTLED_TAIL_PAGE_COUNT) }} more`,
-                                  other: part`Show ${{ count: Math.min(hiddenSettledCount, SETTLED_TAIL_PAGE_COUNT) }} more`,
-                                },
-                              )}`}
+                            : settledCountIsExact
+                              ? gt`${plural(
+                                  { count: Math.min(hiddenSettledCount, SETTLED_TAIL_PAGE_COUNT) },
+                                  {
+                                    one: part`Show ${{ count: Math.min(hiddenSettledCount, SETTLED_TAIL_PAGE_COUNT) }} more`,
+                                    other: part`Show ${{ count: Math.min(hiddenSettledCount, SETTLED_TAIL_PAGE_COUNT) }} more`,
+                                  },
+                                )}`
+                              : gt`Show more`}
                       </button>
                     </li>
                   ) : null}

@@ -3519,6 +3519,7 @@ it.effect("SQL list older settled threads below a cursor", () =>
       readonly subagent?: boolean;
       readonly archived?: boolean;
       readonly snoozedUntilDay?: number;
+      readonly tags?: ReadonlyArray<string>;
     }) =>
       store.apply({
         id: EventId.make(`event:older:${input.name}`),
@@ -3552,12 +3553,13 @@ it.effect("SQL list older settled threads below a cursor", () =>
           snoozedUntil: input.snoozedUntilDay === undefined ? null : at(input.snoozedUntilDay),
           lastVisitedAt: null,
           deletedAt: null,
+          ...(input.tags === undefined ? {} : { tags: input.tags }),
         },
       });
     yield* createThread({ name: "a", settledDay: 5 });
-    yield* createThread({ name: "b", settledDay: 4 });
-    yield* createThread({ name: "c", settledDay: 4 });
-    yield* createThread({ name: "d", settledDay: 3, project: "project:b" });
+    yield* createThread({ name: "b", settledDay: 4, tags: ["keep", "folder:x"] });
+    yield* createThread({ name: "c", settledDay: 4, tags: ["folder:y"] });
+    yield* createThread({ name: "d", settledDay: 3, project: "project:b", tags: ["folder:x"] });
     yield* createThread({ name: "snoozed", settledDay: 2, snoozedUntilDay: 30 });
     yield* createThread({ name: "recent", settledDay: 20 });
     yield* createThread({ name: "unsettled", settledDay: null });
@@ -3568,7 +3570,8 @@ it.effect("SQL list older settled threads below a cursor", () =>
       before: { readonly settledAt: string; readonly threadId?: ThreadId },
       limit: number,
       projectIds?: ReadonlyArray<ProjectId>,
-    ) => store.listOlderSettledThreads({ before, projectIds, limit });
+      tag?: string,
+    ) => store.listOlderSettledThreads({ before, projectIds, tag, limit });
     const before = { settledAt: DateTime.formatIso(at(10)) };
     const first = yield* list(before, 2);
     assert.deepEqual(first, { threadIds: [id("a"), id("b")], counts: [] });
@@ -3591,6 +3594,14 @@ it.effect("SQL list older settled threads below a cursor", () =>
     const next = yield* list({ settledAt: DateTime.formatIso(at(4)), threadId: id("b") }, 10);
     assert.deepEqual(next.threadIds, [id("c"), id("d"), id("snoozed")]);
     assert.deepEqual(yield* list(before, 25, []), { threadIds: [], counts: [] });
+    assert.deepEqual((yield* list(before, 25, undefined, "folder:x")).threadIds, [
+      id("b"),
+      id("d"),
+    ]);
+    assert.deepEqual(
+      (yield* list(before, 25, [ProjectId.make("project:a")], "folder:x")).threadIds,
+      [id("b")],
+    );
     yield* assertShellIndexCoversShells();
     const scoped = yield* list(before, 0, [ProjectId.make("project:b")]);
     assert.deepEqual(scoped, {
