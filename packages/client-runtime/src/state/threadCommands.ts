@@ -59,6 +59,7 @@ import {
   reorderPinnedThread,
   reorderActiveThread,
   setThreadAutoSettle,
+  setThreadTag,
   settleThread,
   snoozeThread,
   startThreadTurn,
@@ -338,6 +339,12 @@ export function createThreadEnvironmentAtoms<R, E>(
       scheduler,
       concurrency,
     }),
+    setTag: createEnvironmentCommand(runtime, {
+      label: "environment-data:commands:thread:set-tag",
+      execute: withShellReceipt(setThreadTag),
+      scheduler,
+      concurrency,
+    }),
     reorderPin: createEnvironmentCommand(runtime, {
       label: "environment-data:commands:thread:reorder-pin",
       execute: withShellReceipt(reorderPinnedThread),
@@ -576,6 +583,7 @@ export function createThreadEnvironmentAtoms<R, E>(
     unsnooze: rowAction(sent.unsnooze),
     pin: rowAction(sent.pin),
     unpin: rowAction(sent.unpin),
+    setTag: rowAction(sent.setTag),
   };
   const triage = createThreadTriageOutbox({
     runtime,
@@ -705,6 +713,11 @@ export function createThreadEnvironmentAtoms<R, E>(
       pinnedAt: null,
       pinOrderKey: null,
     })),
+    setTag: optimistic.wrap(commands.setTag, (thread, input) => {
+      const tags = thread.tags ?? [];
+      if (!input.tagged) return { ...thread, tags: tags.filter((tag) => tag !== input.tag) };
+      return tags.includes(input.tag) ? thread : { ...thread, tags: [...tags, input.tag] };
+    }),
     reorderPin: optimistic.wrap(commands.reorderPin, (thread, input) => ({
       ...thread,
       pinOrderKey: input.orderKey,

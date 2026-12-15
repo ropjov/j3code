@@ -28,6 +28,7 @@ import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 import { deepMerge } from "./Struct.ts";
+import { mergeThreadFolders } from "./threadFolders.ts";
 import { fromLenientJson } from "./schemaJson.ts";
 import { createModelSelection, readCustomModelEntries } from "./model.ts";
 import {
@@ -270,7 +271,8 @@ function pickOverrideKeys(entry: ProjectSettingsOverrides | undefined, known: bo
   );
 }
 
-// Older clients omit providerInstances during whole-entry replacement; preserve it to avoid wiping overrides.
+// Older clients omit providerInstances and threadFolders during whole-entry replacement; preserve
+// both to avoid wiping them.
 function mergeProjectSettingsOverridesPatch(
   current: Readonly<Record<string, ProjectSettingsOverrides>>,
   patch: Readonly<Record<string, ProjectSettingsOverrides | null>>,
@@ -282,6 +284,7 @@ function mergeProjectSettingsOverridesPatch(
       continue;
     }
     const storedProviderInstances = current[projectId]?.providerInstances;
+    const storedThreadFolders = current[projectId]?.threadFolders;
     next.set(projectId, {
       // Preserve downgraded storage, but reject new unknown writes so clients can detect unsupported settings.
       ...pickOverrideKeys(current[projectId], false),
@@ -289,6 +292,17 @@ function mergeProjectSettingsOverridesPatch(
       ...(Object.hasOwn(entry, "providerInstances") || storedProviderInstances === undefined
         ? {}
         : { providerInstances: storedProviderInstances }),
+      // Whole-entry writers hold a copy of the folders that may be stale, so it merges in.
+      ...(entry.threadFolders === undefined
+        ? storedThreadFolders === undefined
+          ? {}
+          : { threadFolders: storedThreadFolders }
+        : {
+            threadFolders:
+              entry.threadFolders.length === 0
+                ? []
+                : mergeThreadFolders([storedThreadFolders, entry.threadFolders]),
+          }),
     });
   }
   return Object.fromEntries(next);

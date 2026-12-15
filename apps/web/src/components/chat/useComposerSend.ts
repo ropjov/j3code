@@ -142,6 +142,8 @@ import { useLinkedEnvironments } from "../../state/peerLinks";
 import { readEnvironmentScope } from "../../state/session";
 import { ensureWorktreeLayoutApproved } from "../../worktreeLayoutApproval";
 import { useOrchestrationCommand } from "../../state/use-orchestration-command";
+import { takeDraftThreadFolder } from "../../draftThreadFolders";
+import { useThreadFolderActions } from "../../hooks/useThreadFolderActions";
 import {
   ATTACHMENT_ONLY_BOOTSTRAP_PROMPT,
   threadContextsOutsideEnvironment,
@@ -399,6 +401,7 @@ export function useComposerSend(input: ComposerSendInput) {
     linkCheckoutPullRequest,
   } = input;
   const linkedEnvironments = useLinkedEnvironments(environmentId);
+  const { fileThreads } = useThreadFolderActions();
   const handleNewThread = useNewThreadHandler();
   const navigate = useNavigate();
   const clientSettingsHydrated = useClientSettingsHydrated();
@@ -1695,6 +1698,10 @@ export function useComposerSend(input: ComposerSendInput) {
               fresh: true,
             },
           });
+        }
+        const draftFolderId = isLocalDraftThread ? takeDraftThreadFolder(threadIdForSend) : null;
+        if (draftFolderId !== null) {
+          void fileThreads([scopeThreadRef(environmentId, threadIdForSend)], draftFolderId);
         }
         if (checkoutPullRequestUrl) {
           linkCheckoutPullRequest(

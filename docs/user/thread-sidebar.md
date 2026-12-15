@@ -44,6 +44,16 @@ Enabled by default (**Settings → General → Working section**, per device). U
 
 While enabled, Active is sorted by most recent return (manual reordering is paused until you turn it off).
 
+### Folders
+
+Sort a project's threads into your own named, colored folders (web/desktop). Threads start outside any folder.
+
+- **Create**: Choose **Move to folder → New folder…** from a thread's menu. Right-click a folder to edit, reorder, or delete it. Deleting a folder keeps its threads.
+- **Move threads**: Drag threads onto a folder, or select several and use **Move to folder**. To take one out, drag it to **Remove from folder** or choose **No folder**. A folder only takes threads from its own project.
+- **Start inside a folder**: Use **+** on the folder.
+
+Running threads stay in their folder instead of moving to **Working**. Pinned, snoozed and settled threads show in those sections with a folder marker and return to the folder afterwards. A project open on several machines shares its folders; each machine's server must support them. Folders are hidden while threads are grouped by project.
+
 ### Group threads by project (beta)
 
 Enable **Settings → Labs → Boring sidebar (group by project)** on web/desktop (per device) to group active threads into collapsible project folders. Pinned threads stay above; Snoozed and Settled stay below. In this mode, the Working section and sidebar drag-reordering are disabled (dragging a thread onto the composer still works).

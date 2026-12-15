@@ -207,6 +207,10 @@
       "types": "./src/projectScripts.ts",
       "import": "./src/projectScripts.ts"
     },
+    "./threadFolders": {
+      "types": "./src/threadFolders.ts",
+      "import": "./src/threadFolders.ts"
+    },
     "./projectSettings": {
       "types": "./src/projectSettings.ts",
       "import": "./src/projectSettings.ts"
